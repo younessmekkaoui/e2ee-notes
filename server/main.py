@@ -16,6 +16,7 @@ from server.auth import DUMMY_HASH, hash_password, hash_token, new_token, verify
 from server.db import connect, init_db
 
 SESSION_SECONDS = 60 * 60  # tokens expire after 1 hour
+MAX_CIPHERTEXT_CHARS = 100_000  # limits note size (denial of service)
 
 # Reads the "Authorization: Bearer <token>" header and adds an "Authorize" button to /docs.
 bearer = HTTPBearer(auto_error=False)
@@ -29,6 +30,11 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     username: str = Field(max_length=32)
     password: str = Field(max_length=128)
+
+
+class NoteIn(BaseModel):
+    # The server only checks that this looks like base64 text. It cannot read it.
+    ciphertext: str = Field(min_length=1, max_length=MAX_CIPHERTEXT_CHARS, pattern=r"^[A-Za-z0-9+/=]+$")
 
 
 def create_app(db_path: str) -> FastAPI:
@@ -97,6 +103,52 @@ def create_app(db_path: str) -> FastAPI:
     def me(session: dict = Depends(current_session), db: sqlite3.Connection = Depends(get_db)):
         row = db.execute("SELECT username FROM users WHERE id = ?", (session["user_id"],)).fetchone()
         return {"username": row["username"]}
+
+    # ---- Notes -------------------------------------------------------------
+    # Every query includes "user_id = ?" so a user can only ever touch their own notes.
+    # A note that belongs to someone else gives 404, the same as a note that does
+    # not exist, so other users cannot even learn which note ids exist.
+
+    @app.post("/notes", status_code=201)
+    def create_note(body: NoteIn, session: dict = Depends(current_session),
+                    db: sqlite3.Connection = Depends(get_db)):
+        with db:
+            cursor = db.execute(
+                "INSERT INTO notes (user_id, ciphertext, created_at) VALUES (?, ?, ?)",
+                (session["user_id"], body.ciphertext, int(time.time())),
+            )
+        return {"id": cursor.lastrowid}
+
+    @app.get("/notes")
+    def list_notes(session: dict = Depends(current_session),
+                   db: sqlite3.Connection = Depends(get_db)):
+        rows = db.execute(
+            "SELECT id, ciphertext, created_at FROM notes WHERE user_id = ? ORDER BY id",
+            (session["user_id"],),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    @app.get("/notes/{note_id}")
+    def get_note(note_id: int, session: dict = Depends(current_session),
+                 db: sqlite3.Connection = Depends(get_db)):
+        row = db.execute(
+            "SELECT id, ciphertext, created_at FROM notes WHERE id = ? AND user_id = ?",
+            (note_id, session["user_id"]),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Note not found")
+        return dict(row)
+
+    @app.delete("/notes/{note_id}", status_code=204)
+    def delete_note(note_id: int, session: dict = Depends(current_session),
+                    db: sqlite3.Connection = Depends(get_db)):
+        with db:
+            cursor = db.execute(
+                "DELETE FROM notes WHERE id = ? AND user_id = ?",
+                (note_id, session["user_id"]),
+            )
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Note not found")
 
     return app
 

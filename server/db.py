@@ -18,6 +18,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     user_id    INTEGER NOT NULL REFERENCES users(id),
     expires_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS notes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES users(id),
+    ciphertext TEXT    NOT NULL,
+    created_at INTEGER NOT NULL
+);
 """
 
 
