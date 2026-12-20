@@ -1,0 +1,106 @@
+"""The API server (FastAPI).
+
+Run it with:
+    uvicorn server.main:create_default_app --factory --reload
+Then open http://127.0.0.1:8000/docs in a browser.
+"""
+import os
+import sqlite3
+import time
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
+
+from server.auth import DUMMY_HASH, hash_password, hash_token, new_token, verify_password
+from server.db import connect, init_db
+
+SESSION_SECONDS = 60 * 60  # tokens expire after 1 hour
+
+# Reads the "Authorization: Bearer <token>" header and adds an "Authorize" button to /docs.
+bearer = HTTPBearer(auto_error=False)
+
+
+class RegisterRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_]+$")
+    password: str = Field(min_length=12, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(max_length=32)
+    password: str = Field(max_length=128)
+
+
+def create_app(db_path: str) -> FastAPI:
+    """Build the app using the given database file. Tests pass a temporary file."""
+    init_db(db_path)
+    app = FastAPI(title="e2ee-notes")
+
+    def get_db():
+        conn = connect(db_path)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def current_session(
+        credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+        db: sqlite3.Connection = Depends(get_db),
+    ) -> dict:
+        """Check the bearer token. Reject if missing, unknown or expired."""
+        if credentials is None:
+            raise HTTPException(status_code=401, detail="Not logged in")
+        token_hash = hash_token(credentials.credentials)
+        row = db.execute(
+            "SELECT user_id, expires_at FROM sessions WHERE token_hash = ?", (token_hash,)
+        ).fetchone()
+        if row is None or row["expires_at"] < time.time():
+            raise HTTPException(status_code=401, detail="Not logged in")
+        return {"user_id": row["user_id"], "token_hash": token_hash}
+
+    @app.post("/register", status_code=201)
+    def register(body: RegisterRequest, db: sqlite3.Connection = Depends(get_db)):
+        try:
+            with db:  # commits on success
+                db.execute(
+                    "INSERT INTO users (username, password_hash) VALUES (?, ?)",
+                    (body.username, hash_password(body.password)),
+                )
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="Username already taken")
+        return {"username": body.username}
+
+    @app.post("/login")
+    def login(body: LoginRequest, db: sqlite3.Connection = Depends(get_db)):
+        row = db.execute(
+            "SELECT id, password_hash FROM users WHERE username = ?", (body.username,)
+        ).fetchone()
+        stored_hash = row["password_hash"] if row else DUMMY_HASH
+        password_ok = verify_password(stored_hash, body.password)
+        if row is None or not password_ok:
+            # Same message for "no such user" and "wrong password".
+            raise HTTPException(status_code=401, detail="Invalid username or password")
+        token = new_token()
+        with db:
+            db.execute(
+                "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+                (hash_token(token), row["id"], int(time.time()) + SESSION_SECONDS),
+            )
+        return {"token": token, "expires_in": SESSION_SECONDS}
+
+    @app.post("/logout", status_code=204)
+    def logout(session: dict = Depends(current_session), db: sqlite3.Connection = Depends(get_db)):
+        with db:
+            db.execute("DELETE FROM sessions WHERE token_hash = ?", (session["token_hash"],))
+
+    @app.get("/me")
+    def me(session: dict = Depends(current_session), db: sqlite3.Connection = Depends(get_db)):
+        row = db.execute("SELECT username FROM users WHERE id = ?", (session["user_id"],)).fetchone()
+        return {"username": row["username"]}
+
+    return app
+
+
+def create_default_app() -> FastAPI:
+    """Used by uvicorn. The database file is notes.db unless NOTES_DB is set."""
+    return create_app(os.environ.get("NOTES_DB", "notes.db"))
