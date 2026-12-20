@@ -14,19 +14,20 @@ push in [GitHub Actions](../.github/workflows/ci.yml).
 ## Diagram
 
 ```mermaid
+%%{init: {"flowchart": {"htmlLabels": false}} }%%
 flowchart TD
-  G1["G1: The server cannot read user notes,<br/>and each user can reach only their own notes"]
-  C1(["C1: Threat model<br/>docs/threat-model.md"])
-  A1(["A1: The user's computer is not compromised"])
-  A2(["A2: PyNaCl / libsodium and Argon2 are correct"])
-  S1[/"S1: Argue over each way the claim could fail"/]
+  G1["G1<br/>Main claim"]
+  C1(["C1<br/>Threat model"])
+  A1(["A1<br/>Client not compromised"])
+  A2(["A2<br/>Libraries correct"])
+  S1[/"S1<br/>One sub-claim per<br/>way to fail"/]
 
-  G2["G2: Note text never leaves<br/>the client unencrypted"]
-  G3["G3: The server never<br/>receives the key"]
-  G4["G4: A changed note<br/>is detected"]
-  G5["G5: Users cannot reach<br/>each other's notes"]
-  G6["G6: Accounts are hard<br/>to take over"]
-  G7["G7: Automated scans find<br/>no known weaknesses"]
+  G2["G2<br/>No plain text sent"]
+  G3["G3<br/>Key never sent"]
+  G4["G4<br/>Changes detected"]
+  G5["G5<br/>Users isolated"]
+  G6["G6<br/>Accounts protected"]
+  G7["G7<br/>Scans clean"]
 
   Sn1(("Sn1"))
   Sn2(("Sn2"))
@@ -61,6 +62,22 @@ flowchart TD
   class Sn1,Sn2,Sn3,Sn4,Sn5,Sn6,Sn7,Sn8,Sn9,Sn10,Sn11,Sn12 evidence
   class C1,A1,A2 ctx
 ```
+
+## Claims
+
+| Id | Full text |
+|---|---|
+| G1 | **The server cannot read user notes, and each user can reach only their own notes.** |
+| C1 | Context: the threat model, [docs/threat-model.md](threat-model.md) |
+| A1 | Assumption: the user's computer is not compromised |
+| A2 | Assumption: PyNaCl / libsodium and Argon2 are implemented correctly |
+| S1 | Strategy: argue over each way the main claim could fail |
+| G2 | Note text never leaves the client unencrypted |
+| G3 | The server never receives the encryption key |
+| G4 | A changed note is detected when it is read |
+| G5 | Users cannot reach each other's notes |
+| G6 | Accounts are hard to take over |
+| G7 | Automated scans find no known weaknesses |
 
 ## Evidence
 
