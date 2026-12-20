@@ -1,0 +1,61 @@
+# Runs the tests and the security scans on every push.
+# Results: the "Actions" tab of the GitHub repository.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:   # adds a "Run workflow" button in the Actions tab
+
+# Least privilege: jobs can only read the repository unless a job says otherwise.
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -v
+
+  semgrep:
+    name: Code scan (Semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install semgrep
+      # Free community rules for Python bugs and hard-coded secrets. No account needed.
+      # --error makes the job fail if Semgrep finds anything.
+      - run: semgrep scan --config p/python --config p/secrets --error --metrics=off
+
+  pip-audit:
+    name: Dependency scan (pip-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pip-audit
+      # Fails if any library in requirements.txt has a known vulnerability.
+      - run: pip-audit -r requirements.txt
+
+  gitleaks:
+    name: Secret scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # full history, so old commits are scanned too
+      - uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # No GITLEAKS_LICENSE needed: this repo belongs to a personal account.
