@@ -24,6 +24,11 @@ CREATE TABLE IF NOT EXISTS notes (
     ciphertext TEXT    NOT NULL,
     created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS failed_logins (
+    ip           TEXT    NOT NULL,
+    username     TEXT    NOT NULL,
+    attempted_at INTEGER NOT NULL
+);
 """
 
 

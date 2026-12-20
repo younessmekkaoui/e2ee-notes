@@ -8,7 +8,7 @@ import os
 import sqlite3
 import time
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
@@ -17,6 +17,11 @@ from server.db import connect, init_db
 
 SESSION_SECONDS = 60 * 60  # tokens expire after 1 hour
 MAX_CIPHERTEXT_CHARS = 100_000  # limits note size (denial of service)
+
+# Login rate limiting (slows down password guessing):
+RATE_WINDOW_SECONDS = 15 * 60       # look at the last 15 minutes
+MAX_FAILS_PER_USER_AND_IP = 5       # wrong passwords for one account from one IP address
+MAX_FAILS_PER_IP = 20               # wrong passwords from one IP address, all accounts
 
 # Reads the "Authorization: Bearer <token>" header and adds an "Authorize" button to /docs.
 bearer = HTTPBearer(auto_error=False)
@@ -77,20 +82,49 @@ def create_app(db_path: str) -> FastAPI:
         return {"username": body.username}
 
     @app.post("/login")
-    def login(body: LoginRequest, db: sqlite3.Connection = Depends(get_db)):
+    def login(body: LoginRequest, request: Request, db: sqlite3.Connection = Depends(get_db)):
+        ip = request.client.host if request.client else "unknown"
+        now = int(time.time())
+        since = now - RATE_WINDOW_SECONDS
+
+        # 1. Refuse early if there have been too many recent failures.
+        #    This happens BEFORE checking the password, so a blocked attacker learns nothing.
+        fails_user_ip = db.execute(
+            "SELECT COUNT(*) FROM failed_logins WHERE ip = ? AND username = ? AND attempted_at > ?",
+            (ip, body.username, since),
+        ).fetchone()[0]
+        fails_ip = db.execute(
+            "SELECT COUNT(*) FROM failed_logins WHERE ip = ? AND attempted_at > ?", (ip, since)
+        ).fetchone()[0]
+        if fails_user_ip >= MAX_FAILS_PER_USER_AND_IP or fails_ip >= MAX_FAILS_PER_IP:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many failed login attempts. Try again later.",
+                headers={"Retry-After": str(RATE_WINDOW_SECONDS)},
+            )
+
+        # 2. Check the password.
         row = db.execute(
             "SELECT id, password_hash FROM users WHERE username = ?", (body.username,)
         ).fetchone()
         stored_hash = row["password_hash"] if row else DUMMY_HASH
         password_ok = verify_password(stored_hash, body.password)
         if row is None or not password_ok:
+            with db:
+                db.execute(
+                    "INSERT INTO failed_logins (ip, username, attempted_at) VALUES (?, ?, ?)",
+                    (ip, body.username, now),
+                )
             # Same message for "no such user" and "wrong password".
             raise HTTPException(status_code=401, detail="Invalid username or password")
+
+        # 3. Success: clear this account's failures from this IP, and create a session.
         token = new_token()
         with db:
+            db.execute("DELETE FROM failed_logins WHERE ip = ? AND username = ?", (ip, body.username))
             db.execute(
                 "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
-                (hash_token(token), row["id"], int(time.time()) + SESSION_SECONDS),
+                (hash_token(token), row["id"], now + SESSION_SECONDS),
             )
         return {"token": token, "expires_in": SESSION_SECONDS}
 
