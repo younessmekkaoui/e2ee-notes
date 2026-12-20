@@ -59,3 +59,43 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # No GITLEAKS_LICENSE needed: this repo belongs to a personal account.
+
+  zap:
+    name: API attack scan (OWASP ZAP)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+
+      # Start our server in the background on this temporary GitHub machine,
+      # then create a throwaway test user so ZAP can also attack the endpoints
+      # that need a login token.
+      - name: Start the server and log in a test user
+        env:
+          NOTES_DB: /tmp/zap-scan.db
+        run: |
+          uvicorn server.main:create_default_app --factory --port 8000 &
+          sleep 5
+          curl --fail -s http://127.0.0.1:8000/openapi.json > /dev/null
+          curl --fail -s -X POST http://127.0.0.1:8000/register \
+            -H "Content-Type: application/json" \
+            -d '{"username": "zapuser", "password": "throwaway zap password"}'
+          TOKEN=$(curl --fail -s -X POST http://127.0.0.1:8000/login \
+            -H "Content-Type: application/json" \
+            -d '{"username": "zapuser", "password": "throwaway zap password"}' \
+            | python -c "import sys, json; print(json.load(sys.stdin)['token'])")
+          echo "::add-mask::$TOKEN"   # hide the token in the logs
+          echo "ZAP_AUTH_HEADER_VALUE=Bearer $TOKEN" >> "$GITHUB_ENV"
+
+      # ZAP reads the API description (openapi.json) and sends attack requests
+      # to every endpoint. WARNING: only scan servers you own.
+      - name: ZAP API scan
+        uses: zaproxy/action-api-scan@v0.10.0
+        with:
+          target: http://127.0.0.1:8000/openapi.json
+          format: openapi
+          allow_issue_writing: false   # do not open GitHub issues (this job is read-only)
+          artifact_name: zap-report    # the full report is attached to the run
