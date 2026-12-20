@@ -4,11 +4,14 @@ Run it with:
     uvicorn server.main:create_default_app --factory --reload
 Then open http://127.0.0.1:8000/docs in a browser.
 """
+import json
 import os
 import sqlite3
 import time
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
@@ -46,6 +49,29 @@ def create_app(db_path: str) -> FastAPI:
     """Build the app using the given database file. Tests pass a temporary file."""
     init_db(db_path)
     app = FastAPI(title="e2ee-notes")
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        """Answer 422 for bad input WITHOUT copying the input back into the response.
+
+        FastAPI's default answer repeats the rejected input, which can include a password.
+        Found by OWASP ZAP: unusual characters in that echoed input crashed the error
+        response itself (500 Internal Server Error).
+        """
+        errors = [{"loc": [str(part) for part in e.get("loc", [])], "msg": str(e.get("msg", ""))}
+                  for e in exc.errors()]
+        # ensure_ascii=True turns any unusual character into a safe \uXXXX escape.
+        return Response(json.dumps({"detail": errors}, ensure_ascii=True),
+                        status_code=422, media_type="application/json")
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        """Extra HTTP headers on every response (suggested by the OWASP ZAP scan)."""
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"         # no content-type guessing
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"  # other sites cannot embed responses
+        response.headers["Cache-Control"] = "no-store"                 # do not cache notes or tokens
+        return response
 
     def get_db():
         conn = connect(db_path)
